@@ -26,12 +26,12 @@ end
 -- What can be hidden about a single unit. The label is what the player sees; keep
 -- them plain enough to read in a tooltip at a glance.
 local UNIT_CHECKS = {
-    { label = "name",          fn = function(u) return C_Secrets.ShouldUnitIdentityBeSecret(u) end },
-    { label = "max health",    fn = function(u) return C_Secrets.ShouldUnitHealthMaxBeSecret(u) end },
-    { label = "power",         fn = function(u) return C_Secrets.ShouldUnitPowerBeSecret(u) end },
-    { label = "power max",     fn = function(u) return C_Secrets.ShouldUnitPowerMaxBeSecret(u) end },
-    { label = "stats",         fn = function() return C_Secrets.ShouldUnitStatsBeSecret() end },
-    { label = "casting",       fn = function(u) return C_Secrets.ShouldUnitSpellCastingBeSecret(u) end },
+    { label = "name",       predicate = "ShouldUnitIdentityBeSecret",     fn = function(u) return C_Secrets.ShouldUnitIdentityBeSecret(u) end },
+    { label = "max health", predicate = "ShouldUnitHealthMaxBeSecret",    fn = function(u) return C_Secrets.ShouldUnitHealthMaxBeSecret(u) end },
+    { label = "power",      predicate = "ShouldUnitPowerBeSecret",        fn = function(u) return C_Secrets.ShouldUnitPowerBeSecret(u) end },
+    { label = "power max",  predicate = "ShouldUnitPowerMaxBeSecret",     fn = function(u) return C_Secrets.ShouldUnitPowerMaxBeSecret(u) end },
+    { label = "stats",      predicate = "ShouldUnitStatsBeSecret",        fn = function() return C_Secrets.ShouldUnitStatsBeSecret() end },
+    { label = "casting",    predicate = "ShouldUnitSpellCastingBeSecret", fn = function(u) return C_Secrets.ShouldUnitSpellCastingBeSecret(u) end },
 }
 
 local function threatHidden(mobUnit)
@@ -132,6 +132,348 @@ local function reportGlobal()
     print("  Your auras: " .. word(auras) .. "|r   action cooldowns: " .. word(cooldowns) .. "|r")
 end
 
+-- ---------------------------------------------------------------------------
+-- Empirical SecretReturns probe (/whh probe)
+-- Strictly read-only: mutating APIs (AddToKnownTargetingList,
+-- RemoveFromKnownTargetingList) are excluded by design.
+
+local PROBE_SCHEMA_VERSION = 1
+local PROBE_MAX_SNAPSHOTS = 100
+local JSON_ARRAY_KEYS = { snapshots = true, returns = true }
+
+local PROBE_APIS = {
+    { name = "UnitHealth",                                        kind = "unit" },
+    { name = "UnitHealthMissing",                                 kind = "unit" },
+    { name = "UnitHealthPercent",                                 kind = "unit" },
+    { name = "UnitGetIncomingHeals",                              kind = "unit" },
+    { name = "UnitGetTotalAbsorbs",                               kind = "unit" },
+    { name = "UnitGetTotalHealAbsorbs",                           kind = "unit" },
+    { name = "UnitInRange",                                       kind = "unit" },
+    { name = "UnitCastingDuration",                               kind = "unit" },
+    { name = "UnitPowerBarTimerInfo",                             kind = "unit_index" },
+    { name = "UnitSpellTargetName",                               kind = "unit" },
+    { name = "UnitSpellTargetClass",                              kind = "unit" },
+    { name = "GetRaidTargetIndex",                                kind = "unit" },
+    { name = "PlayerIsSpellTarget",                               kind = "unit" },
+    { name = "UnitPercentHealthFromGUID",                         kind = "guid" },
+    { name = "ClosestUnitPosition",                               kind = "zero" },
+    { name = "ClosestGameObjectPosition",                         kind = "zero" },
+    { name = "C_CombatText.GetCurrentEventInfo",                  kind = "none" },
+    { name = "C_PvP.GetArenaOpponentSpec",                        kind = "one" },
+    { name = "C_SpellDiminish.ShouldTrackSpellDiminishCategory",  kind = "zero_zero" },
+}
+
+local function resolveApi(path)
+    local cur = _G
+    for part in path:gmatch("[^%.]+") do
+        if type(cur) ~= "table" then return nil end
+        cur = cur[part]
+    end
+    if type(cur) == "function" then return cur end
+    return nil
+end
+
+local function safeIsSecret(value)
+    if type(issecretvalue) ~= "function" then return nil end
+    local ok, res = pcall(issecretvalue, value)
+    if ok and type(res) == "boolean" then return res end
+    return nil
+end
+
+local function safeValueType(value)
+    local ok, t = pcall(type, value)
+    if ok and type(t) == "string" then return t end
+    return "unknown"
+end
+
+local function inspectReturns(...)
+    local count = select("#", ...)
+    local returns = {}
+    local anySecret = false
+    local anyNonNil = false
+    local anyUnknown = false
+    for i = 1, count do
+        local v = select(i, ...)
+        local sec = safeIsSecret(v)
+        local vtype = safeValueType(v)
+        if sec == true then
+            anySecret = true
+            anyNonNil = true
+        elseif sec == nil then
+            anyUnknown = true
+            if v ~= nil then anyNonNil = true end
+        elseif v ~= nil then
+            anyNonNil = true
+        end
+        returns[#returns + 1] = { index = i, secret = sec, type = vtype }
+    end
+    if anySecret then
+        return { status = "secret", anySecret = true, returns = returns }
+    end
+    if anyUnknown then
+        return { status = "unavailable", anySecret = false, reason = "issecretvalue unavailable", returns = returns }
+    end
+    if not anyNonNil then
+        return { status = "empty", anySecret = false, returns = returns }
+    end
+    return { status = "plain", anySecret = false, returns = returns }
+end
+
+local function probeSingleApi(spec, unitToken, unitGuid)
+    if type(issecretvalue) ~= "function" then
+        return { status = "unavailable", reason = "issecretvalue missing" }
+    end
+    local fn = resolveApi(spec.name)
+    if not fn then
+        return { status = "unavailable", reason = "api missing" }
+    end
+    local ok, result
+    if spec.kind == "unit" then
+        ok, result = pcall(function() return inspectReturns(fn(unitToken)) end)
+    elseif spec.kind == "unit_index" then
+        ok, result = pcall(function() return inspectReturns(fn(unitToken, 1)) end)
+    elseif spec.kind == "guid" then
+        if not unitGuid then
+            return { status = "unavailable", reason = "no public guid" }
+        end
+        ok, result = pcall(function() return inspectReturns(fn(unitGuid)) end)
+    elseif spec.kind == "zero" then
+        ok, result = pcall(function() return inspectReturns(fn(0)) end)
+    elseif spec.kind == "one" then
+        ok, result = pcall(function() return inspectReturns(fn(1)) end)
+    elseif spec.kind == "zero_zero" then
+        ok, result = pcall(function() return inspectReturns(fn(0, 0)) end)
+    else
+        ok, result = pcall(function() return inspectReturns(fn()) end)
+    end
+    if not ok then
+        local msg = "error"
+        if isPublic(result) then
+            local okStr, s = pcall(tostring, result)
+            if okStr and type(s) == "string" then msg = s end
+        end
+        return { status = "error", error = msg }
+    end
+    return result
+end
+
+local function probeClientBuild()
+    local info = { version = "unknown", build = "unknown", interface = 0 }
+    if type(GetBuildInfo) ~= "function" then return info end
+    local ok, version, build, _, toc = pcall(GetBuildInfo)
+    if not ok then return info end
+    if isPublic(version) and type(version) == "string" then info.version = version end
+    if isPublic(build) and (type(build) == "string" or type(build) == "number") then info.build = tostring(build) end
+    if isPublic(toc) and type(toc) == "number" then info.interface = toc end
+    return info
+end
+
+local function probePredicates(unitToken)
+    local preds = {}
+    if not C_Secrets then return preds end
+    local function add(key, val)
+        if val ~= nil then preds[key] = val end
+    end
+    add("HasSecretRestrictions", restrictionStatus())
+    add("ShouldAurasBeSecret", ask(C_Secrets.ShouldAurasBeSecret))
+    add("ShouldCooldownsBeSecret", ask(C_Secrets.ShouldCooldownsBeSecret))
+    for _, check in ipairs(UNIT_CHECKS) do
+        add(check.predicate, ask(check.fn, unitToken))
+    end
+    if type(UnitCanAttack) == "function" then
+        local ok, hostile = pcall(UnitCanAttack, "player", unitToken)
+        if ok and isPublic(hostile) and hostile == true then
+            add("ShouldUnitThreatValuesBeSecret", threatHidden(unitToken))
+        end
+    end
+    return preds
+end
+
+local function ensureProbeDB()
+    if type(WhyHiddenDB) ~= "table" then WhyHiddenDB = {} end
+    WhyHiddenDB.schemaVersion = PROBE_SCHEMA_VERSION
+    WhyHiddenDB.addon = "WhyHidden"
+    if type(WhyHiddenDB.snapshots) ~= "table" then WhyHiddenDB.snapshots = {} end
+    return WhyHiddenDB
+end
+
+local function jsonEscape(str)
+    return (str:gsub('[%z\1-\31\\"]', function(ch)
+        if ch == '"' then return '\\"'
+        elseif ch == '\\' then return '\\\\'
+        elseif ch == '\b' then return '\\b'
+        elseif ch == '\f' then return '\\f'
+        elseif ch == '\n' then return '\\n'
+        elseif ch == '\r' then return '\\r'
+        elseif ch == '\t' then return '\\t'
+        end
+        return string.format("\\u%04x", ch:byte())
+    end))
+end
+
+local function isJsonArray(tbl, keyHint)
+    local count = 0
+    for k in pairs(tbl) do
+        if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+            return false
+        end
+        count = count + 1
+    end
+    if count == 0 then
+        return keyHint ~= nil and JSON_ARRAY_KEYS[keyHint] == true
+    end
+    for i = 1, count do
+        if tbl[i] == nil then return false end
+    end
+    return true
+end
+
+local function encodeJson(val, keyHint)
+    local t = type(val)
+    if val == nil then
+        return "null"
+    elseif t == "boolean" then
+        return val and "true" or "false"
+    elseif t == "number" then
+        if val ~= val or val == math.huge or val == -math.huge then return "null" end
+        return tostring(val)
+    elseif t == "string" then
+        return '"' .. jsonEscape(val) .. '"'
+    elseif t == "table" then
+        if isJsonArray(val, keyHint) then
+            local parts = {}
+            for i = 1, #val do
+                parts[i] = encodeJson(val[i], nil)
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local keys = {}
+        for k in pairs(val) do
+            if type(k) == "string" then keys[#keys + 1] = k end
+        end
+        table.sort(keys)
+        local parts = {}
+        for _, k in ipairs(keys) do
+            parts[#parts + 1] = '"' .. jsonEscape(k) .. '":' .. encodeJson(val[k], k)
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return "null"
+end
+
+local function resolveProbeUnit(unitArg)
+    if unitArg and unitArg ~= "" then
+        if unitArg == "m" or unitArg == "mouse" then return "mouseover" end
+        return unitArg
+    end
+    if type(UnitExists) == "function" then
+        if UnitExists("target") then return "target" end
+        if UnitExists("mouseover") then return "mouseover" end
+    end
+    return "player"
+end
+
+local function runProbe(unitArg)
+    local unitToken = resolveProbeUnit(unitArg)
+    local instanceName, instanceType = "", "none"
+    if type(GetInstanceInfo) == "function" then
+        local ok, iName, iType = pcall(GetInstanceInfo)
+        if ok then
+            if isPublic(iName) and type(iName) == "string" then instanceName = iName end
+            if isPublic(iType) and type(iType) == "string" and iType ~= "" then instanceType = iType end
+        end
+    end
+    local inCombat = false
+    if type(InCombatLockdown) == "function" then
+        local c = ask(InCombatLockdown)
+        if c ~= nil then inCombat = c end
+    elseif type(UnitAffectingCombat) == "function" then
+        local c = ask(UnitAffectingCombat, "player")
+        if c ~= nil then inCombat = c end
+    end
+    local unitGuid = nil
+    local guidFn = resolveApi("UnitGUID")
+    if guidFn then
+        local ok, g = pcall(guidFn, unitToken)
+        if ok and isPublic(g) and type(g) == "string" and g ~= "" then
+            unitGuid = g
+        end
+    end
+    local ts = 0
+    if type(time) == "function" then
+        local ok, now = pcall(time)
+        if ok and type(now) == "number" then ts = now end
+    end
+
+    local apis = {}
+    local counts = { secret = 0, plain = 0, empty = 0, unavailable = 0, error = 0 }
+    for _, spec in ipairs(PROBE_APIS) do
+        local entry = probeSingleApi(spec, unitToken, unitGuid)
+        apis[spec.name] = entry
+        counts[entry.status] = (counts[entry.status] or 0) + 1
+    end
+
+    local snapshot = {
+        timestamp = ts,
+        clientBuild = probeClientBuild(),
+        context = {
+            instanceType = instanceType,
+            instanceName = instanceName,
+            inCombat = inCombat,
+            hasSecretRestrictions = restrictionStatus(),
+            unitToken = unitToken,
+        },
+        predicates = probePredicates(unitToken),
+        apis = apis,
+    }
+
+    local db = ensureProbeDB()
+    db.snapshots[#db.snapshots + 1] = snapshot
+    while #db.snapshots > PROBE_MAX_SNAPSHOTS do
+        table.remove(db.snapshots, 1)
+    end
+
+    print(string.format(
+        "WhyHidden probe (%s, %s, combat=%s): %s%d secret|r, %s%d plain|r, %s%d empty, %d unavailable, %d error|r (saved #%d).",
+        unitToken,
+        instanceType,
+        tostring(inCombat),
+        ORANGE, counts.secret,
+        GREEN, counts.plain,
+        GREY, counts.empty, counts.unavailable, counts.error,
+        #db.snapshots
+    ))
+    return snapshot
+end
+
+local function exportProbeMatrix()
+    local db = ensureProbeDB()
+    local payload = {
+        schemaVersion = db.schemaVersion,
+        addon = db.addon,
+        snapshots = db.snapshots,
+    }
+    local json = encodeJson(payload)
+    db.exportedJson = json
+    print("WhyHidden probe export (" .. #db.snapshots .. " snapshot(s)):")
+    print(json)
+    return json
+end
+
+local function handleProbeCommand(rest)
+    local sub = strlower(strtrim(rest or ""))
+    if sub == "export" then
+        exportProbeMatrix()
+    elseif sub == "clear" then
+        local db = ensureProbeDB()
+        db.snapshots = {}
+        db.exportedJson = nil
+        print("WhyHidden: cleared saved probe snapshots.")
+    else
+        runProbe(sub ~= "" and sub or nil)
+    end
+end
+
 local function report(unitArg)
     local restrictions = restrictionStatus()
     if restrictions ~= true then
@@ -163,8 +505,12 @@ SlashCmdList.WHYHIDDEN = function(msg)
     local arg = strlower(strtrim(msg or ""))
     if arg == "help" or arg == "?" then
         print("WhyHidden: /whh reports your target (or mouseover if no target).")
-        print("  /whh mouse (or /whh m) prefers mouseover; /whyhidden is an alias.")
+        print("  /whh mouse (or /whh m) prefers mouseover; /whh probe snapshots APIs; /whyhidden is an alias.")
         print("  Hidden values stay hidden; unavailable queries are reported as unknown.")
+        return
+    end
+    if arg == "probe" or arg:sub(1, 6) == "probe " then
+        handleProbeCommand(arg:sub(6))
         return
     end
     report((arg == "mouse" or arg == "m") and "mouse" or nil)
