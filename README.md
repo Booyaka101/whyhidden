@@ -24,6 +24,8 @@ hidden values and does not try. It explains them.
   and your target. `/whh mouse` (or `/whh m`) reports the mouseover instead,
   falling back to the target when there is none. A spell being cast **or
   channelled** counts as its own value: `current cast`.
+- **`/whh probe [unit]`** runs a read-only, `pcall`-wrapped `issecretvalue()` probe across the read-only `SecretReturns` APIs, tags the snapshot by `(clientBuild, instanceType, inCombat, unitToken)`, and appends it to `WhyHiddenDB` (`SavedVariables`). Mutating APIs are never called.
+- **`/whh probe export`** serializes `WhyHiddenDB` snapshots to deterministic JSON (`schemaVersion: 1`) in `WhyHiddenDB.exportedJson` and prints it for consumption by `wow-secret-lint --probe-matrix` and `wow-addon-sim --capture`. **`/whh probe clear`** clears saved snapshots.
 - **`/whh help`** (or `/whh ?`) shows command usage without needing the secret API.
 
 Values that cannot be queried (the API is new and the Forever beta moves) show as
