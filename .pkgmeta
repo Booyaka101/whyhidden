@@ -1,0 +1,16 @@
+package-as: WhyHidden
+enable-nolib-creation: no
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - .github
+  - .gitignore
+  - QUALITY-REPORT.md
+  - curseforge-submission.md
+  - node_modules
+  - package.json
+  - package-lock.json
+  - test
