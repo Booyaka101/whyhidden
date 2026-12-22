@@ -73,6 +73,10 @@ Strict cast and stats signatures, unreadable names and casts, invalid predicate
 results, help, instance context and event cleanup have regression coverage.
 Secret-value sentinels test our guards, but do not emulate WoW's taint engine.
 
+## Support
+
+If WhyHidden helps you sort out secret-value behavior, you can support maintenance via [GitHub Sponsors](https://github.com/sponsors/Booyaka101).
+
 ## License
 
 MIT
