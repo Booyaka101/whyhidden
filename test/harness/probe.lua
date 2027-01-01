@@ -85,6 +85,9 @@ probeExpect(snap.context.hasSecretRestrictions == true, "hasSecretRestrictions m
 probeExpect(snap.context.unitToken == "target", "default unitToken should be target")
 probeExpect(snap.predicates.ShouldAurasBeSecret == true, "predicate ShouldAurasBeSecret missing")
 probeExpect(snap.predicates.ShouldUnitThreatValuesBeSecret == true, "threat predicate missing for hostile")
+probeExpect(snap.predicates.ShouldUnitThreatStateBeSecret == true, "threat state predicate missing for hostile")
+probeExpect(snap.predicates.ShouldUnitComparisonBeSecret == true, "unit comparison predicate missing for non-player")
+probeExpect(snap.predicates.CanCompareUnitTokens == false, "CanCompareUnitTokens missing for non-player")
 
 -- Verify API classifications
 probeExpect(snap.apis.UnitHealth.status == "secret" and snap.apis.UnitHealth.anySecret == true, "UnitHealth should be secret")
@@ -114,6 +117,9 @@ probeExpect(#WhyHiddenDB.snapshots == 2, "second snapshot not appended")
 local snap2 = WhyHiddenDB.snapshots[2]
 probeExpect(snap2.context.unitToken == "player", "explicit unitToken not applied")
 probeExpect(snap2.apis.UnitHealth.status == "plain", "player UnitHealth should be plain")
+probeExpect(snap2.predicates.ShouldUnitComparisonBeSecret == nil, "player must not record ShouldUnitComparisonBeSecret")
+probeExpect(snap2.predicates.CanCompareUnitTokens == nil, "player must not record CanCompareUnitTokens")
+probeExpect(snap2.predicates.ShouldUnitThreatStateBeSecret == nil, "player must not record ShouldUnitThreatStateBeSecret")
 
 -- 3. Secret GUID degrades UnitPercentHealthFromGUID to unavailable without crashing
 local savedGuid = UnitGUID
@@ -123,7 +129,28 @@ SlashCmdList.WHYHIDDEN("probe mouse")
 local snap3 = WhyHiddenDB.snapshots[3]
 probeExpect(snap3.context.unitToken == "mouseover", "mouse alias should resolve to mouseover")
 probeExpect(snap3.apis.UnitPercentHealthFromGUID.status == "unavailable", "secret guid must degrade to unavailable")
+probeExpect(snap3.predicates.ShouldUnitComparisonBeSecret == true, "mouseover should record ShouldUnitComparisonBeSecret")
+probeExpect(snap3.predicates.CanCompareUnitTokens == false, "mouseover should record CanCompareUnitTokens")
 UnitGUID = savedGuid
+
+-- Missing 12.1.7 unit predicates degrade cleanly without throwing and stay schemaVersion 1.
+local savedThreatState = C_Secrets.ShouldUnitThreatStateBeSecret
+local savedCompare = C_Secrets.ShouldUnitComparisonBeSecret
+local savedCanCompare = C_Secrets.CanCompareUnitTokens
+C_Secrets.ShouldUnitThreatStateBeSecret = nil
+C_Secrets.ShouldUnitComparisonBeSecret = nil
+C_Secrets.CanCompareUnitTokens = nil
+OUT = {}
+SlashCmdList.WHYHIDDEN("probe target")
+local snapLegacy = WhyHiddenDB.snapshots[#WhyHiddenDB.snapshots]
+probeExpect(snapLegacy.predicates.ShouldUnitThreatStateBeSecret == nil, "missing threat state must be omitted")
+probeExpect(snapLegacy.predicates.ShouldUnitComparisonBeSecret == nil, "missing comparison must be omitted")
+probeExpect(snapLegacy.predicates.CanCompareUnitTokens == nil, "missing CanCompareUnitTokens must be omitted")
+probeExpect(WhyHiddenDB.schemaVersion == 1, "schemaVersion must remain 1")
+table.remove(WhyHiddenDB.snapshots, #WhyHiddenDB.snapshots)
+C_Secrets.ShouldUnitThreatStateBeSecret = savedThreatState
+C_Secrets.ShouldUnitComparisonBeSecret = savedCompare
+C_Secrets.CanCompareUnitTokens = savedCanCompare
 
 -- 4. /whh probe export produces JSON and stores it in SavedVariables
 OUT = {}

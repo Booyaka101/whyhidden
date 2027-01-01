@@ -13,10 +13,44 @@ local function isPublic(value)
     return not issecretvalue or not issecretvalue(value)
 end
 
-local function ask(fn, ...)
+local function askWith(fn, transform, ...)
+    if type(fn) ~= "function" then return nil end
     local ok, result = pcall(fn, ...)
-    if ok and isPublic(result) and type(result) == "boolean" then return result end
+    if ok and isPublic(result) then return transform(result) end
     return nil
+end
+
+local function asBoolean(value)
+    if type(value) == "boolean" then return value end
+    return nil
+end
+
+local function asNonEmptyString(value)
+    if type(value) == "string" and value ~= "" then return value end
+    return nil
+end
+
+local function secrecyName(value)
+    if type(value) == "string" then return value end
+    if type(value) == "number" then
+        if Enum and type(Enum.SecrecyLevel) == "table" then
+            for name, level in pairs(Enum.SecrecyLevel) do
+                if type(name) == "string" and type(level) == "number" and level == value then
+                    return name
+                end
+            end
+        end
+        return tostring(value)
+    end
+    return nil
+end
+
+local function ask(fn, ...)
+    return askWith(fn, asBoolean, ...)
+end
+
+local function askSecrecy(fn, ...)
+    return askWith(fn, secrecyName, ...)
 end
 
 local function restrictionStatus()
@@ -34,8 +68,28 @@ local UNIT_CHECKS = {
     { label = "casting",    predicate = "ShouldUnitSpellCastingBeSecret", fn = function(u) return C_Secrets.ShouldUnitSpellCastingBeSecret(u) end },
 }
 
+local function isHostileUnit(unit)
+    if type(UnitCanAttack) ~= "function" then return false end
+    local ok, hostile = pcall(UnitCanAttack, "player", unit)
+    return ok and isPublic(hostile) and hostile == true
+end
+
 local function threatHidden(mobUnit)
     return ask(C_Secrets.ShouldUnitThreatValuesBeSecret, "player", mobUnit)
+end
+
+local function threatStateHidden(mobUnit)
+    return ask(C_Secrets.ShouldUnitThreatStateBeSecret, "player", mobUnit)
+end
+
+local function comparisonHidden(unit)
+    if unit == "player" then return nil end
+    return ask(C_Secrets.ShouldUnitComparisonBeSecret, "player", unit)
+end
+
+local function canCompareUnits(unit)
+    if unit == "player" then return nil end
+    return ask(C_Secrets.CanCompareUnitTokens, "player", unit)
 end
 
 -- The cast bar question mark is the most visible symptom of the whole system, so the
@@ -92,8 +146,12 @@ local function hiddenList(unit)
         record(check.label, ask(check.fn, unit))
     end
     record("current cast", castHidden(unit))
-    if UnitCanAttack("player", unit) then
+    if unit ~= "player" then
+        record("unit compare", comparisonHidden(unit))
+    end
+    if isHostileUnit(unit) then
         record("threat", threatHidden(unit))
+        record("threat state", threatStateHidden(unit))
     end
     return hidden, unknown
 end
@@ -101,6 +159,20 @@ end
 local ORANGE = "|cffff9a3c"
 local GREY = "|cff888888"
 local GREEN = "|cff3cc94a"
+local UNKNOWN_API_MSG = "WhyHidden: restriction status unknown. The C_Secrets API is unavailable or could not be queried."
+
+local function boolWord(v)
+    if v == true then return ORANGE .. "hidden"
+    elseif v == false then return GREEN .. "visible"
+    else return GREY .. "unknown" end
+end
+
+local function secrecyWord(label)
+    if not label then return GREY .. "unknown|r" end
+    if label == "NeverSecret" then return GREEN .. label .. "|r" end
+    if label == "AlwaysSecret" or label == "ContextuallySecret" then return ORANGE .. label .. "|r" end
+    return GREY .. label .. "|r"
+end
 
 local function describeUnit(unit, prefix)
     if not UnitExists(unit) then return end
@@ -124,12 +196,7 @@ end
 local function reportGlobal()
     local auras = ask(C_Secrets.ShouldAurasBeSecret)
     local cooldowns = ask(C_Secrets.ShouldCooldownsBeSecret)
-    local function word(v)
-        if v == true then return ORANGE .. "hidden"
-        elseif v == false then return GREEN .. "visible"
-        else return GREY .. "unknown" end
-    end
-    print("  Your auras: " .. word(auras) .. "|r   action cooldowns: " .. word(cooldowns) .. "|r")
+    print("  Your auras: " .. boolWord(auras) .. "|r   action cooldowns: " .. boolWord(cooldowns) .. "|r")
 end
 
 -- ---------------------------------------------------------------------------
@@ -280,11 +347,13 @@ local function probePredicates(unitToken)
     for _, check in ipairs(UNIT_CHECKS) do
         add(check.predicate, ask(check.fn, unitToken))
     end
-    if type(UnitCanAttack) == "function" then
-        local ok, hostile = pcall(UnitCanAttack, "player", unitToken)
-        if ok and isPublic(hostile) and hostile == true then
-            add("ShouldUnitThreatValuesBeSecret", threatHidden(unitToken))
-        end
+    if unitToken ~= "player" then
+        add("ShouldUnitComparisonBeSecret", comparisonHidden(unitToken))
+        add("CanCompareUnitTokens", canCompareUnits(unitToken))
+    end
+    if isHostileUnit(unitToken) then
+        add("ShouldUnitThreatValuesBeSecret", threatHidden(unitToken))
+        add("ShouldUnitThreatStateBeSecret", threatStateHidden(unitToken))
     end
     return preds
 end
@@ -474,13 +543,52 @@ local function handleProbeCommand(rest)
     end
 end
 
+local function parseSpellID(raw)
+    local trimmed = strtrim(raw or "")
+    if trimmed == "" then return nil end
+    local idStr = trimmed:match("|[Hh]spell:(%d+)") or trimmed:match("^spell:(%d+)$") or trimmed:match("^(%d+)$")
+    if not idStr then return nil end
+    local id = tonumber(idStr)
+    if id and id > 0 then return id end
+    return nil
+end
+
+local function lookupSpellName(spellID)
+    local modern = C_Spell and askWith(C_Spell.GetSpellName, asNonEmptyString, spellID)
+    if modern then return modern end
+    return askWith(GetSpellInfo, asNonEmptyString, spellID)
+end
+
+local function handleSpellCommand(rest)
+    local spellID = parseSpellID(rest)
+    if not spellID then
+        print("WhyHidden: usage: /whh spell <spellID or spell link>")
+        return
+    end
+    if C_Secrets == nil then
+        print(UNKNOWN_API_MSG)
+        return
+    end
+    local auraSecret = ask(C_Secrets.ShouldSpellAuraBeSecret, spellID)
+    local cdSecret = ask(C_Secrets.ShouldSpellCooldownBeSecret, spellID)
+    local auraSecrecy = askSecrecy(C_Secrets.GetSpellAuraSecrecy, spellID)
+    local castSecrecy = askSecrecy(C_Secrets.GetSpellCastSecrecy, spellID)
+    local cdSecrecy = askSecrecy(C_Secrets.GetSpellCooldownSecrecy, spellID)
+    local spellName = lookupSpellName(spellID)
+    local header = "WhyHidden spell " .. spellID
+    if spellName then header = header .. " (" .. spellName .. ")" end
+    print(header .. ":")
+    print("  aura: " .. boolWord(auraSecret) .. "|r   cooldown: " .. boolWord(cdSecret) .. "|r")
+    print("  secrecy (aura/cast/cd): " .. secrecyWord(auraSecrecy) .. " / " .. secrecyWord(castSecrecy) .. " / " .. secrecyWord(cdSecrecy))
+end
+
 local function report(unitArg)
     local restrictions = restrictionStatus()
     if restrictions ~= true then
         if restrictions == false then
             print("WhyHidden: this client is not hiding anything. (HasSecretRestrictions is false.)")
         else
-            print("WhyHidden: restriction status unknown. The C_Secrets API is unavailable or could not be queried.")
+            print(UNKNOWN_API_MSG)
         end
         return
     end
@@ -502,11 +610,16 @@ end
 SLASH_WHYHIDDEN1 = "/whh"
 SLASH_WHYHIDDEN2 = "/whyhidden"
 SlashCmdList.WHYHIDDEN = function(msg)
-    local arg = strlower(strtrim(msg or ""))
+    local raw = strtrim(msg or "")
+    local arg = strlower(raw)
     if arg == "help" or arg == "?" then
         print("WhyHidden: /whh reports your target (or mouseover if no target).")
-        print("  /whh mouse (or /whh m) prefers mouseover; /whh probe snapshots APIs; /whyhidden is an alias.")
+        print("  /whh mouse (or /whh m) prefers mouseover; /whh spell <id>; /whh probe snapshots APIs; /whyhidden is an alias.")
         print("  Hidden values stay hidden; unavailable queries are reported as unknown.")
+        return
+    end
+    if arg == "spell" or arg:sub(1, 6) == "spell " then
+        handleSpellCommand(raw:sub(6))
         return
     end
     if arg == "probe" or arg:sub(1, 6) == "probe " then

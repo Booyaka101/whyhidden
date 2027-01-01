@@ -100,7 +100,7 @@ C_Secrets = savedSecrets
 
 -- Help and whitespace/case normalization work without changing report defaults.
 runReport("  HeLP  ")
-expect(#OUT == 3 and outputContains("/whh mouse"), "help command not normalized")
+expect(#OUT == 3 and outputContains("/whh mouse") and outputContains("/whh spell"), "help command not normalized")
 runReport("?")
 expect(#OUT == 3 and outputContains("/whyhidden"), "help shorthand missing")
 runReport("  MoUsE  ")
@@ -145,6 +145,116 @@ if tooltipCallback then
     TOOLTIP_LINES = {}
     tooltipCallback(GameTooltip)
     expect(TOOLTIP_LINES[1]:find("(+1 unknown)", 1, true), "partial tooltip query failure not disclosed")
+
+    -- Older clients lacking new unit predicates stay silent when nothing is hidden.
+    local savedThreatState = C_Secrets.ShouldUnitThreatStateBeSecret
+    local savedCompare = C_Secrets.ShouldUnitComparisonBeSecret
+    C_Secrets.ShouldUnitThreatStateBeSecret = nil
+    C_Secrets.ShouldUnitComparisonBeSecret = nil
+    SECRETS.mode = "none"
+    TOOLTIP_LINES = {}
+    tooltipCallback(GameTooltip)
+    expect(#TOOLTIP_LINES == 0, "missing 12.1.7 predicates added tooltip noise when visible")
+    C_Secrets.ShouldUnitThreatStateBeSecret = savedThreatState
+    C_Secrets.ShouldUnitComparisonBeSecret = savedCompare
 end
+
+-- Per-spell inspection (/whh spell <spellID or link>)
+local function assertBalancedColors()
+    for _, l in ipairs(OUT) do
+        local opens = select(2, l:gsub("|cff", ""))
+        local closes = select(2, l:gsub("|r", ""))
+        expect(opens == closes, "unbalanced colors in spell output: " .. l)
+    end
+end
+
+local savedEnum = Enum
+local savedCSpell = C_Spell
+local savedGetSpellInfo = GetSpellInfo
+local savedSpellFns = {
+    aura = C_Secrets.ShouldSpellAuraBeSecret,
+    cd = C_Secrets.ShouldSpellCooldownBeSecret,
+    auraS = C_Secrets.GetSpellAuraSecrecy,
+    castS = C_Secrets.GetSpellCastSecrecy,
+    cdS = C_Secrets.GetSpellCooldownSecrecy,
+}
+
+-- Invalid / missing arguments print usage even before checking C_Secrets.
+for _, badArg in ipairs({ "spell", "spell   ", "spell foo", "spell 0", "spell -5", "spell 116 extra", "spell |Hspell:0:0|h[Bad]|h", "spell foo spell:116 bar", "spell 116.5" }) do
+    runReport(badArg)
+    expect(#OUT == 1 and outputContains("usage: /whh spell <spellID or spell link>"), "bad spell arg accepted: " .. badArg)
+end
+
+-- C_Secrets nil prints the standard unavailable message.
+savedSecrets = C_Secrets
+C_Secrets = nil
+runReport("spell 116")
+expect(#OUT == 1 and outputContains("restriction status unknown"), "missing C_Secrets did not report unavailable for /whh spell")
+C_Secrets = savedSecrets
+
+-- Full 12.1.7 surface with Enum.SecrecyLevel and C_Spell.GetSpellName.
+Enum = { TooltipDataType = savedEnum and savedEnum.TooltipDataType, SecrecyLevel = { NeverSecret = 0, AlwaysSecret = 1, ContextuallySecret = 2 } }
+C_Spell = { GetSpellName = function(id) return id == 116 and "Frostbolt" or nil end }
+GetSpellInfo = nil
+C_Secrets.ShouldSpellAuraBeSecret = function(id) expect(id == 116, "wrong spellID") return false end
+C_Secrets.ShouldSpellCooldownBeSecret = function(id) expect(id == 116, "wrong spellID") return true end
+C_Secrets.GetSpellAuraSecrecy = function() return 0 end
+C_Secrets.GetSpellCastSecrecy = function() return 1 end
+C_Secrets.GetSpellCooldownSecrecy = function() return 2 end
+
+runReport("spell 116")
+expect(#OUT == 3, "expected 3 lines from /whh spell 116, got " .. #OUT)
+expect(outputContains("WhyHidden spell 116 (Frostbolt):"), "spell header missing name")
+expect(outputContains("aura:") and outputContains("visible") and outputContains("cooldown:") and outputContains("hidden"), "spell bool flags wrong")
+expect(outputContains("NeverSecret") and outputContains("AlwaysSecret") and outputContains("ContextuallySecret"), "spell secrecy enum names missing")
+assertBalancedColors()
+
+-- Hyperlink parsing and case normalization.
+runReport("  SPELL  |cff71d5ff|Hspell:116:0|h[Frostbolt]|h|r ")
+expect(outputContains("WhyHidden spell 116 (Frostbolt):"), "spell hyperlink did not parse id 116")
+assertBalancedColors()
+runReport("spell spell:116")
+expect(outputContains("WhyHidden spell 116 (Frostbolt):"), "spell:116 form did not parse")
+
+-- Without Enum.SecrecyLevel or optional GetSpell*Secrecy methods, degrade cleanly without throwing.
+Enum = nil
+C_Spell = nil
+GetSpellInfo = function(id) return id == 116 and "Frostbolt Legacy" or nil end
+C_Secrets.GetSpellAuraSecrecy = nil
+C_Secrets.GetSpellCooldownSecrecy = nil
+runReport("spell 116")
+expect(outputContains("WhyHidden spell 116 (Frostbolt Legacy):"), "GetSpellInfo fallback failed")
+expect(outputContains("secrecy (aura/cast/cd):") and outputContains("unknown") and outputContains("1"), "numeric fallback or nil secrecy failed")
+assertBalancedColors()
+
+-- Secret returns, errors, and non-boolean/wrong-type returns degrade to unknown; secret name omitted.
+C_Spell = { GetSpellName = function() return SECRET_VALUE end }
+GetSpellInfo = function() return SECRET_VALUE end
+C_Secrets.ShouldSpellAuraBeSecret = function() return SECRET_VALUE end
+C_Secrets.ShouldSpellCooldownBeSecret = function() error("boom") end
+C_Secrets.GetSpellAuraSecrecy = function() return SECRET_VALUE end
+C_Secrets.GetSpellCastSecrecy = function() return true end
+C_Secrets.GetSpellCooldownSecrecy = function() error("boom") end
+runReport("spell 116")
+expect(outputContains("WhyHidden spell 116:"), "secret spell name was not omitted")
+expect(not outputContains("visible") and not outputContains("hidden"), "secret spell flags leaked as visible/hidden")
+assertBalancedColors()
+local _, unknownCount = table.concat(OUT, "\n"):gsub("unknown", "")
+expect(unknownCount == 5, "expected 5 unknown spell fields, got " .. unknownCount)
+
+-- String secrecy return works directly.
+C_Secrets.GetSpellCastSecrecy = function() return "AlwaysSecret" end
+runReport("spell 116")
+expect(outputContains("AlwaysSecret"), "string secrecy value not shown")
+assertBalancedColors()
+
+Enum = savedEnum
+C_Spell = savedCSpell
+GetSpellInfo = savedGetSpellInfo
+C_Secrets.ShouldSpellAuraBeSecret = savedSpellFns.aura
+C_Secrets.ShouldSpellCooldownBeSecret = savedSpellFns.cd
+C_Secrets.GetSpellAuraSecrecy = savedSpellFns.auraS
+C_Secrets.GetSpellCastSecrecy = savedSpellFns.castS
+C_Secrets.GetSpellCooldownSecrecy = savedSpellFns.cdS
 
 io.write("ALL CHECKS PASSED (" .. TOOLTIP_MODE .. ", " .. assertions .. " assertions)\n")

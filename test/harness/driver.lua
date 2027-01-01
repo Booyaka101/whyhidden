@@ -35,6 +35,8 @@ if tooltipCallback then
     expect(TOOLTIP_LINES[1]:find("stats", 1, true), "stats predicate signature mismatch")
     expect(TOOLTIP_LINES[1]:find("power max", 1, true), "power max not listed")
     expect(TOOLTIP_LINES[1]:find("threat", 1, true), "threat not listed for hostile")
+    expect(TOOLTIP_LINES[1]:find("threat state", 1, true), "threat state not listed for hostile")
+    expect(TOOLTIP_LINES[1]:find("unit compare", 1, true), "unit compare not listed for non-player")
     expect(TOOLTIP_LINES[2]:find("WhyHidden · arena", 1, true), "context tag missing: " .. TOOLTIP_LINES[2])
 
     -- 3. Tooltip on a visible unit stays silent
@@ -81,7 +83,10 @@ for _, l in ipairs(OUT) do
 end
 expect(youLine, "player line missing")
 expect(youLine:find("current cast", 1, true), "player's own cast not reported")
+expect(not youLine:find("unit compare", 1, true), "player should not report unit compare")
 expect(targetLine, "target line missing")
+expect(targetLine:find("threat state", 1, true), "target threat state not reported")
+expect(targetLine:find("unit compare", 1, true), "target unit compare not reported")
 expect(not targetLine:find("current cast", 1, true), "target not casting, cast should not be listed")
 
 -- 6. /whh m falls back to target when no mouseover
