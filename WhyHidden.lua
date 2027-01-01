@@ -31,7 +31,7 @@ local function asNonEmptyString(value)
 end
 
 local function secrecyName(value)
-    if type(value) == "string" then return value end
+    if type(value) == "string" then return asNonEmptyString(value) end
     if type(value) == "number" then
         if Enum and type(Enum.SecrecyLevel) == "table" then
             for name, level in pairs(Enum.SecrecyLevel) do
@@ -162,9 +162,9 @@ local GREEN = "|cff3cc94a"
 local UNKNOWN_API_MSG = "WhyHidden: restriction status unknown. The C_Secrets API is unavailable or could not be queried."
 
 local function boolWord(v)
-    if v == true then return ORANGE .. "hidden"
-    elseif v == false then return GREEN .. "visible"
-    else return GREY .. "unknown" end
+    if v == true then return ORANGE .. "hidden|r"
+    elseif v == false then return GREEN .. "visible|r"
+    else return GREY .. "unknown|r" end
 end
 
 local function secrecyWord(label)
@@ -196,7 +196,7 @@ end
 local function reportGlobal()
     local auras = ask(C_Secrets.ShouldAurasBeSecret)
     local cooldowns = ask(C_Secrets.ShouldCooldownsBeSecret)
-    print("  Your auras: " .. boolWord(auras) .. "|r   action cooldowns: " .. boolWord(cooldowns) .. "|r")
+    print("  Your auras: " .. boolWord(auras) .. "   action cooldowns: " .. boolWord(cooldowns))
 end
 
 -- ---------------------------------------------------------------------------
@@ -578,7 +578,7 @@ local function handleSpellCommand(rest)
     local header = "WhyHidden spell " .. spellID
     if spellName then header = header .. " (" .. spellName .. ")" end
     print(header .. ":")
-    print("  aura: " .. boolWord(auraSecret) .. "|r   cooldown: " .. boolWord(cdSecret) .. "|r")
+    print("  aura: " .. boolWord(auraSecret) .. "   cooldown: " .. boolWord(cdSecret))
     print("  secrecy (aura/cast/cd): " .. secrecyWord(auraSecrecy) .. " / " .. secrecyWord(castSecrecy) .. " / " .. secrecyWord(cdSecrecy))
 end
 

@@ -224,16 +224,16 @@ C_Secrets.GetSpellAuraSecrecy = nil
 C_Secrets.GetSpellCooldownSecrecy = nil
 runReport("spell 116")
 expect(outputContains("WhyHidden spell 116 (Frostbolt Legacy):"), "GetSpellInfo fallback failed")
-expect(outputContains("secrecy (aura/cast/cd):") and outputContains("unknown") and outputContains("1"), "numeric fallback or nil secrecy failed")
+expect(outputContains("secrecy (aura/cast/cd): |cff888888unknown|r / |cff8888881|r / |cff888888unknown|r"), "numeric fallback or nil secrecy failed")
 assertBalancedColors()
 
--- Secret returns, errors, and non-boolean/wrong-type returns degrade to unknown; secret name omitted.
+-- Secret returns, errors, empty string, and non-boolean/wrong-type returns degrade to unknown; secret name omitted.
 C_Spell = { GetSpellName = function() return SECRET_VALUE end }
 GetSpellInfo = function() return SECRET_VALUE end
 C_Secrets.ShouldSpellAuraBeSecret = function() return SECRET_VALUE end
 C_Secrets.ShouldSpellCooldownBeSecret = function() error("boom") end
 C_Secrets.GetSpellAuraSecrecy = function() return SECRET_VALUE end
-C_Secrets.GetSpellCastSecrecy = function() return true end
+C_Secrets.GetSpellCastSecrecy = function() return "" end
 C_Secrets.GetSpellCooldownSecrecy = function() error("boom") end
 runReport("spell 116")
 expect(outputContains("WhyHidden spell 116:"), "secret spell name was not omitted")
@@ -242,7 +242,11 @@ assertBalancedColors()
 local _, unknownCount = table.concat(OUT, "\n"):gsub("unknown", "")
 expect(unknownCount == 5, "expected 5 unknown spell fields, got " .. unknownCount)
 
--- String secrecy return works directly.
+-- Wrong-type numeric/bool secrecy degrades to unknown; string secrecy return works directly.
+C_Secrets.GetSpellCastSecrecy = function() return true end
+runReport("spell 116")
+local _, boolSecrecyUnknown = table.concat(OUT, "\n"):gsub("unknown", "")
+expect(boolSecrecyUnknown == 5, "boolean secrecy value must degrade to unknown")
 C_Secrets.GetSpellCastSecrecy = function() return "AlwaysSecret" end
 runReport("spell 116")
 expect(outputContains("AlwaysSecret"), "string secrecy value not shown")
