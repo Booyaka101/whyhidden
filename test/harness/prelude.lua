@@ -67,6 +67,15 @@ C_Secrets = {
         return pred()
     end,
     ShouldUnitThreatValuesBeSecret = function(_, _) return pred() end,
+    ShouldUnitThreatStateBeSecret = function(_, _) return pred() end,
+    ShouldUnitComparisonBeSecret = function(a, b)
+        assert(a == "player" and type(b) == "string", "unit comparison expects ('player', unit)")
+        return pred()
+    end,
+    CanCompareUnitTokens = function(a, b)
+        assert(a == "player" and type(b) == "string", "can compare expects ('player', unit)")
+        return not pred()
+    end,
     ShouldAurasBeSecret = function() return pred() end,
     ShouldCooldownsBeSecret = function()
         if SECRETS.breakCooldowns then error("signature changed in build 70300") end

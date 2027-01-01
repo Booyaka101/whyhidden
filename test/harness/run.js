@@ -56,6 +56,18 @@ for (const mode of ['modern', 'legacy', 'both', 'unsupported', 'no-hasscript', '
   if (parsed.snapshots[0].context.instanceName !== 'Nagrand "Arena"') {
     throw new Error(`JSON string escaping round-trip failed (${mode})`);
   }
+  if (parsed.snapshots[0].predicates.ShouldUnitThreatStateBeSecret !== true) {
+    throw new Error(`Expected ShouldUnitThreatStateBeSecret true in snapshot 0 (${mode})`);
+  }
+  if (parsed.snapshots[0].predicates.ShouldUnitComparisonBeSecret !== true) {
+    throw new Error(`Expected ShouldUnitComparisonBeSecret true in snapshot 0 (${mode})`);
+  }
+  if (parsed.snapshots[0].predicates.CanCompareUnitTokens !== false) {
+    throw new Error(`Expected CanCompareUnitTokens false in snapshot 0 (${mode})`);
+  }
+  if (parsed.snapshots[1].predicates.ShouldUnitComparisonBeSecret !== undefined) {
+    throw new Error(`Expected no ShouldUnitComparisonBeSecret for player snapshot (${mode})`);
+  }
 
   const parsedEmpty = JSON.parse(emptyExported);
   if (!Array.isArray(parsedEmpty.snapshots) || parsedEmpty.snapshots.length !== 0) {

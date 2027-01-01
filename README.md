@@ -15,7 +15,7 @@
   <a href="https://github.com/Booyaka101/whyhidden/releases/latest"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" />
-    <img alt="Release v0.4.0" src=".github/assets/btn-2-light.svg" height="34" />
+    <img alt="Release v0.5.0" src=".github/assets/btn-2-light.svg" height="34" />
   </picture></a>&nbsp;
   <a href="https://www.curseforge.com/wow/addons/whyhidden"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
@@ -27,7 +27,7 @@
 <p align="center">
   <a href="https://github.com/Booyaka101/whyhidden/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Booyaka101/whyhidden?style=flat-square&amp;label=release&amp;labelColor=181816&amp;color=c24d2c" /></a>
   <a href="https://github.com/Booyaka101/whyhidden/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/whyhidden/ci.yml?branch=main&amp;style=flat-square&amp;label=ci&amp;labelColor=181816&amp;color=1f6f4a" /></a>
-  <img alt="WoW clients" src="https://img.shields.io/badge/WoW-16001%20%7C%2012.1.0%20%7C%2012.1.5-5c5a54?style=flat-square&amp;labelColor=181816" />
+  <img alt="WoW clients" src="https://img.shields.io/badge/WoW-16001%20%7C%2012.1.0%20%7C%2012.1.5%20%7C%2012.1.7-5c5a54?style=flat-square&amp;labelColor=181816" />
   <a href="https://www.curseforge.com/wow/addons/whyhidden"><img alt="CurseForge project 1731223" src="https://img.shields.io/badge/CurseForge-1731223-c24d2c?style=flat-square&amp;labelColor=181816" /></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/Booyaka101/whyhidden?style=flat-square&amp;label=license&amp;labelColor=181816&amp;color=5c5a54" /></a>
 </p>
@@ -90,6 +90,7 @@ Every `C_Secrets` call and read-only probe is wrapped in `pcall` and guarded wit
 | :--- | :--- |
 | `/whh` | Prints restriction status, instance context, global aura/cooldown flags, and per-value breakdowns for you and your target (falls back to mouseover). `/whyhidden` is an alias. |
 | `/whh mouse` (`/whh m`) | Reports the mouseover unit instead, falling back to your target when there is none. A spell being cast or channelled counts as `current cast`. |
+| `/whh spell <id\|link>` | Queries per-spell aura/cooldown secrecy flags and aura/cast/cooldown `SecrecyLevel` values for a numeric spell ID or shift-clicked spell link. |
 | `/whh probe [unit]` | Runs a read-only, `pcall`-wrapped `issecretvalue()` probe across 19 `SecretReturns` APIs, tags the snapshot by `(clientBuild, instanceType, inCombat, unitToken)`, and appends it to `WhyHiddenDB` (`SavedVariables`). |
 | `/whh probe export` | Serializes `WhyHiddenDB` snapshots to deterministic JSON (`schemaVersion: 1`) in `WhyHiddenDB.exportedJson` and prints it for `wow-secret-lint --probe-matrix` and `wow-addon-sim --capture`. |
 | `/whh probe clear` | Clears saved probe snapshots and `WhyHiddenDB.exportedJson`. |
@@ -133,11 +134,12 @@ Counts come directly from [`WhyHidden.lua`](WhyHidden.lua) and [`test/harness/ru
 
 <details><summary><strong>Checked predicates and read-only probe APIs</strong></summary>
 
-`C_Secrets` predicates queried by WhyHidden (11 total):
+`C_Secrets` predicates queried by WhyHidden (19 total):
 
 - Global: `HasSecretRestrictions`, `ShouldAurasBeSecret`, `ShouldCooldownsBeSecret`
 - Unit checks: `ShouldUnitIdentityBeSecret` (`name`), `ShouldUnitHealthMaxBeSecret` (`max health`), `ShouldUnitPowerBeSecret` (`power`), `ShouldUnitPowerMaxBeSecret` (`power max`), `ShouldUnitStatsBeSecret` (`stats`), `ShouldUnitSpellCastingBeSecret` (`casting`)
-- Conditional unit checks: `ShouldUnitSpellCastBeSecret` (`current cast`, from `UnitCastingInfo` / `UnitChannelInfo`), `ShouldUnitThreatValuesBeSecret` (`threat`, when `UnitCanAttack("player", unit)` is true)
+- Conditional unit checks: `ShouldUnitSpellCastBeSecret` (`current cast`, from `UnitCastingInfo` / `UnitChannelInfo`), `ShouldUnitComparisonBeSecret` (`unit compare`, non-player units), `CanCompareUnitTokens` (probe matrix, non-player units), `ShouldUnitThreatValuesBeSecret` (`threat`, when `UnitCanAttack("player", unit)` is true), `ShouldUnitThreatStateBeSecret` (`threat state`, when `UnitCanAttack("player", unit)` is true)
+- Per-spell checks (`/whh spell`): `ShouldSpellAuraBeSecret`, `ShouldSpellCooldownBeSecret`, `GetSpellAuraSecrecy`, `GetSpellCastSecrecy`, `GetSpellCooldownSecrecy`
 
 Read-only `SecretReturns` APIs sampled by `/whh probe` (19 total):
 
@@ -154,7 +156,7 @@ Each probed API is classified as `secret`, `plain`, `empty`, `unavailable`, or `
 <details><summary><strong>Caveats and edge cases</strong></summary>
 
 - The health check covers **maximum health**, not current health.
-- The general casting, aura, and cooldown predicates describe categories, not every spell's exceptions.
+- The general casting, aura, and cooldown predicates describe categories, not every spell's exceptions; use `/whh spell <id>` to inspect a single spell.
 - "Nothing hidden in checked values" is not a guarantee that every client value is public.
 - Build support for secret values does not mean every restriction is currently active.
 - Instance labels describe location, not proof of an active encounter.
@@ -167,7 +169,7 @@ Each probed API is classified as `secret`, `plain`, `empty`, `unavailable`, or `
 
 <details><summary><strong>Client compatibility and tooltip hooks</strong></summary>
 
-Targets the WoW Forever beta (interface `16001`) and Midnight retail clients (`12.1.0` / `120100` and `12.1.5` / `120105`).
+Targets the WoW Forever beta (interface `16001`) and Midnight retail clients (`12.1.0` / `120100`, `12.1.5` / `120105`, and `12.1.7` / `120107`).
 
 - Modern clients use `TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, ...)`.
 - Older clients fall back to `OnTooltipSetUnit` only if `GameTooltip:HasScript("OnTooltipSetUnit")` is supported. Only one path is registered so clients exposing both APIs do not get duplicate annotations.
